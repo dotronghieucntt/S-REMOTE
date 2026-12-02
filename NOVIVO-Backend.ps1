@@ -1283,7 +1283,8 @@ try {
                 if (-not (Test-Path $tsScriptDir)) { New-Item -ItemType Directory -Path $tsScriptDir -Force | Out-Null }
                 $tsKeyFile = "$tsScriptDir\auth.key"
                 if (-not [string]::IsNullOrWhiteSpace($authKey)) {
-                    $authKey | Set-Content -Path $tsKeyFile -Encoding UTF8 -Force
+                    # 26/11/2026: ghi ASCII KHONG BOM - giu-ket-noi.ps1 dang nhap lai bang --auth-key=file:<tep nay>
+                    [System.IO.File]::WriteAllText($tsKeyFile, $authKey.Trim(), (New-Object System.Text.ASCIIEncoding))
                     # Restrict file to Administrators + SYSTEM only
                     $acl = Get-Acl $tsKeyFile
                     $acl.SetAccessRuleProtection($true, $false)
@@ -1293,74 +1294,251 @@ try {
                     Write-Output-Box "[OK] Auth key saved for reconnection fallback"
                 }
 
-                # 3. Write reconnect helper script  -  logs every step for diagnostics
-                $tsScriptPath = "$tsScriptDir\reconnect-boot.ps1"
-                $tsCliPathEsc = $tsCliPath
-@"
-# Tailscale boot reconnect  -  runs as SYSTEM via Scheduled Task
-`$logFile = "`$env:ProgramData\Tailscale\reconnect.log"
-"`$(Get-Date -f 'yyyy-MM-dd HH:mm:ss') ===== Boot reconnect START =====" | Add-Content `$logFile
+                # 3. Script GIU KET NOI (26/11/2026) - thay reconnect-boot.ps1 cu.
+                #    Ban cu chi chay LUC BAT MAY va goi `tailscale up` KHONG key, KHONG --timeout -> treo cho dang nhap
+                #    bang trinh duyet vinh vien; may bi dang xuat (mat dien lau, key dung chung bi thay...) khong bao gio tu vao lai.
+                #    Ban moi: luc bat may + moi 5 phut, moi lenh tailscale co han gio, dang xuat thi dang nhap lai bang auth.key,
+                #    key bi thay/thu hoi thi doi key moi tai https://remote.novivo.net/api/ts-key/renew.
+                #    NGUON GOC: Tailscale-GiuKetNoi.ps1 trong repo - sua o do roi chep nguyen van vao here-string duoi day.
+                $tsScriptPath = "$tsScriptDir\giu-ket-noi.ps1"
+                $tsGiuKetNoi = @'
+# Tailscale-GiuKetNoi.ps1 - NOVIVO Remote Desktop (26/11/2026)
+#
+# Chay bang tac vu SYSTEM "TailscaleAutoConnect": luc bat may + MOI 5 PHUT.
+# Ban tren may: %ProgramData%\Tailscale\giu-ket-noi.ps1 (NOVIVO-Backend.ps1 ghi ra khi cai).
+#
+# SU CO 21-26/11/2026 (vi sao co script nay):
+#   - Mat dien 21/11 ~10 gio: may dang ky bang key dung chung bi Tailscale XOA khoi tailnet
+#     (log: nodeKeyExpired=false, machineAuthorized=false, authURL=true) -> may bi dang xuat.
+#   - Script cu reconnect-boot.ps1 chi chay LUC BAT MAY va goi `tailscale up` KHONG key, KHONG --timeout
+#     -> tailscale cho dang nhap bang trinh duyet VINH VIEN, khong bao gio toi buoc thu bang auth.key.
+#   - auth.key cua may cai truoc 04/11 la key cu da bi thu hoi.
+#
+# Script nay:
+#   1. Dich vu Tailscale khong chay -> bat.
+#   2. Running -> thoi (moi ngay ghi 1 dong "van ket noi").
+#   3. Stopped -> tailscale up (khong key, co --timeout).
+#   4. NeedsLogin / bi xoa khoi tailnet / het han khoa may -> up --auth-key=file:auth.key.
+#      Key tren may da bi thay/thu hoi -> doi key MOI tai https://remote.novivo.net/api/ts-key/renew
+#      (chung minh bang chinh key dang giu, khong can ma mo khoa) roi thu lai.
+#   5. NeedsMachineAuth -> ghi log (phai duyet tren trang quan tri Tailscale).
+# KHONG BAO GIO goi tailscale ma khong co han gio (moi lenh bi giet sau toi da 100 s).
+# Nhat ky: %ProgramData%\Tailscale\giu-ket-noi.log (tu xoay o 1 MB). Key khong bao gio ghi ra log.
 
-# Wait up to 3 minutes for Tailscale service to be Running
-for (`$i = 1; `$i -le 18; `$i++) {
-    Start-Sleep -Seconds 10
-    `$svc = Get-Service -DisplayName '*Tailscale*' -ErrorAction SilentlyContinue | Select-Object -First 1
-    "`$(Get-Date -f 'HH:mm:ss') Attempt `$i - Service: `$(`$svc.Status)" | Add-Content `$logFile
-    if (`$svc -and `$svc.Status -eq 'Running') { break }
-    if (`$i -eq 18) {
-        # Last resort: try to start service
-        Start-Service -DisplayName '*Tailscale*' -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 5
+$ErrorActionPreference = 'Continue'
+$Dir      = Join-Path $env:ProgramData 'Tailscale'
+$Log      = Join-Path $Dir 'giu-ket-noi.log'
+$KeyFile  = Join-Path $Dir 'auth.key'
+$RenewUrl = 'https://remote.novivo.net/api/ts-key/renew'
+$UpFlags  = @('--unattended', '--accept-routes', '--accept-dns')
+$Exe = @("$env:ProgramFiles\Tailscale\tailscale.exe", "${env:ProgramFiles(x86)}\Tailscale\tailscale.exe") |
+  Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+function Write-Log([string]$m) {
+  try {
+    if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
+    if ((Test-Path $Log) -and (Get-Item $Log).Length -gt 1MB) { Move-Item $Log "$Log.1" -Force }
+    "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m" | Add-Content -Path $Log -Encoding UTF8
+  } catch { }
+}
+function Hide-Key([string]$s) { return ([string]$s -replace 'tskey-[A-Za-z0-9_-]+', 'tskey-***') }
+
+# Mang site nay: IPv6 cua ISP hay treo khi truyen khoi lon va lam Tailscale DERP rot ket noi
+# dinh ky (RDP tu dung giua phien ~20-30s/lan, xem ghi chu 24-27/11). Uu tien IPv4 + tat IPv6
+# tren card mang THAT (khong dung card Tailscale/card ao Hyper-V/Bluetooth). Idempotent: da
+# dung roi thi bo qua, khong log lap lai moi 5 phut.
+function Set-NetworkIpv6Fix {
+  try {
+    $pol = netsh interface ipv6 show prefixpolicies 2>$null
+    $need = $true
+    foreach ($line in $pol) {
+      if ($line -match '^\s*(\d+)\s+4\s+::ffff:0:0/96') { if ([int]$Matches[1] -eq 60) { $need = $false }; break }
     }
+    if ($need) {
+      netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4 | Out-Null
+      Write-Log 'da uu tien IPv4 (netsh prefixpolicy ::ffff:0:0/96 60)'
+    }
+  } catch { Write-Log "loi dat prefixpolicy IPv6: $($_.Exception.Message)" }
+  try {
+    $nics = Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true -and $_.Name -notlike 'Tailscale*' }
+    foreach ($n in $nics) {
+      $b = Get-NetAdapterBinding -Name $n.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+      if ($b -and $b.Enabled) {
+        Disable-NetAdapterBinding -Name $n.Name -ComponentID ms_tcpip6 -ErrorAction Stop
+        Write-Log "da tat IPv6 tren card mang that '$($n.Name)' (IPv6 site hay lam DERP rot ket noi)"
+      }
+    }
+  } catch { Write-Log "loi tat IPv6 tren card mang: $($_.Exception.Message)" }
 }
 
-# Try without auth key first  -  --unattended is CRITICAL for headless reconnect
-`$r1 = & "$tsCliPathEsc" up --unattended --accept-routes --accept-dns 2>&1 | Out-String
-"`$(Get-Date -f 'HH:mm:ss') tailscale up result: `$r1" | Add-Content `$logFile
-
-# If failed and auth key exists, retry with auth key
-if (`$LASTEXITCODE -ne 0 -or `$r1 -match 'failed|error|unauthorized|Logged out') {
-    `$keyFile = "`$env:ProgramData\Tailscale\auth.key"
-    if (Test-Path `$keyFile) {
-        `$key = (Get-Content `$keyFile -Raw).Trim()
-        `$r2 = & "$tsCliPathEsc" up --unattended --authkey=`$key --accept-routes --accept-dns 2>&1 | Out-String
-        "`$(Get-Date -f 'HH:mm:ss') tailscale up with key result: `$r2" | Add-Content `$logFile
+# Chay tailscale.exe co han gio; qua han thi giet. Tra ve @{ code; out; err }.
+function Invoke-Ts([string[]]$TsArgs, [int]$TimeoutSec = 90) {
+  $o = [IO.Path]::GetTempFileName(); $e = [IO.Path]::GetTempFileName()
+  try {
+    $line = ($TsArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    $p = Start-Process -FilePath $Exe -ArgumentList $line -NoNewWindow -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+    $null = $p.Handle   # PowerShell 5.1: khong doc Handle ngay thi ExitCode ve rong
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+      try { $p.Kill() } catch { }
+      return @{ code = -2; out = ''; err = "qua han $TimeoutSec s" }
     }
+    return @{ code = $p.ExitCode; out = [string](Get-Content $o -Raw -ErrorAction SilentlyContinue); err = [string](Get-Content $e -Raw -ErrorAction SilentlyContinue) }
+  } catch {
+    return @{ code = -1; out = ''; err = $_.Exception.Message }
+  } finally {
+    Remove-Item $o, $e -Force -ErrorAction SilentlyContinue
+  }
 }
-"`$(Get-Date -f 'yyyy-MM-dd HH:mm:ss') ===== Boot reconnect END =====" | Add-Content `$logFile
-"@ | Set-Content -Path $tsScriptPath -Encoding UTF8 -Force
-                Write-Output-Box "[OK] Reconnect script written to $tsScriptPath"
 
-                # 4. Register Scheduled Task  -  trigger: AtStartup + also on event 10000 (network connected)
+function Get-TsStatus {
+  $r = Invoke-Ts @('status', '--json') 30
+  try { return ($r.out | ConvertFrom-Json) } catch { return $null }
+}
+function Get-TsState { $s = Get-TsStatus; if ($s) { return [string]$s.BackendState } else { return 'KHONG-DOC-DUOC' } }
+
+function Read-Key {
+  if (-not (Test-Path $KeyFile)) { return '' }
+  $raw = [IO.File]::ReadAllText($KeyFile)
+  $k = $raw.Trim([char]0xFEFF, ' ', "`r", "`n", "`t")
+  # --auth-key=file: doc nguyen tep -> bo BOM / xuong dong do ban cai cu (Set-Content -Encoding UTF8) de lai
+  if ($k -and $raw -ne $k) { [IO.File]::WriteAllText($KeyFile, $k, (New-Object Text.ASCIIEncoding)) }
+  return $k
+}
+function Save-Key([string]$k) {
+  if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
+  [IO.File]::WriteAllText($KeyFile, $k, (New-Object Text.ASCIIEncoding))
+  try {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule('BUILTIN\Administrators', 'FullControl', 'Allow')))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule('NT AUTHORITY\SYSTEM', 'FullControl', 'Allow')))
+    Set-Acl -Path $KeyFile -AclObject $acl
+  } catch { Write-Log "khong khoa duoc quyen tep key: $($_.Exception.Message)" }
+}
+function Get-NewKey([string]$old) {
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $body = @{ key = $old; host = $env:COMPUTERNAME } | ConvertTo-Json -Compress
+    $r = Invoke-RestMethod -Uri $RenewUrl -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 20 -UserAgent 'NOVIVO-Remote-Desktop-GiuKetNoi/1.0'
+    if ($r.ok -and ([string]$r.key).StartsWith('tskey-')) { return [string]$r.key }
+    Write-Log "remote.novivo.net khong tra key moi: $($r.message)"
+  } catch { Write-Log "goi remote.novivo.net doi key LOI: $(Hide-Key $_.Exception.Message)" }
+  return ''
+}
+
+function Invoke-UpWithKey {
+  $k = Read-Key
+  if (-not $k) { Write-Log 'KHONG co auth.key tren may -> khong tu dang nhap duoc (cai lai NOVIVO Remote Desktop co key)'; return $false }
+  $r = Invoke-Ts (@('up') + $UpFlags + @('--reset', '--timeout=60s', "--auth-key=file:$KeyFile")) 100
+  Write-Log "up bang auth.key: ma $($r.code) $(Hide-Key (($r.out + ' ' + $r.err).Trim()))"
+  Start-Sleep -Seconds 3
+  if ((Get-TsState) -eq 'Running') { return $true }
+
+  $nk = Get-NewKey $k
+  if (-not $nk) { return $false }
+  if ($nk -eq $k) { Write-Log 'remote.novivo.net xac nhan auth.key tren may van la key hien tai (loi khong phai do key)'; return $false }
+  Save-Key $nk
+  Write-Log 'da doi auth.key sang key moi tu remote.novivo.net -> thu lai'
+  $r = Invoke-Ts (@('up') + $UpFlags + @('--reset', '--timeout=60s', "--auth-key=file:$KeyFile")) 100
+  Write-Log "up bang key moi: ma $($r.code) $(Hide-Key (($r.out + ' ' + $r.err).Trim()))"
+  Start-Sleep -Seconds 3
+  return ((Get-TsState) -eq 'Running')
+}
+
+# ---------------------------------------------------------------------------
+if (-not $Exe) { Write-Log 'khong thay tailscale.exe'; exit 1 }
+$mutex = New-Object System.Threading.Mutex($false, 'Global\NOVIVO-Tailscale-GiuKetNoi')
+if (-not $mutex.WaitOne(0)) { exit 0 }   # lan truoc chua xong
+try {
+  Set-NetworkIpv6Fix
+
+  $svc = Get-Service -Name 'Tailscale' -ErrorAction SilentlyContinue
+  if (-not $svc) { $svc = Get-Service -DisplayName '*Tailscale*' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  if ($svc -and $svc.Status -ne 'Running') {
+    Write-Log "dich vu $($svc.Name) dang $($svc.Status) -> bat"
+    Start-Service -Name $svc.Name -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 12 -and (Get-Service -Name $svc.Name).Status -ne 'Running'; $i++) { Start-Sleep -Seconds 5 }
+  }
+
+  # Luc moi bat may backend can vai giay moi tra loi
+  $st = ''
+  for ($i = 0; $i -lt 12; $i++) {
+    $st = Get-TsState
+    if ($st -and $st -notin @('NoState', 'Starting', 'KHONG-DOC-DUOC')) { break }
+    Start-Sleep -Seconds 5
+  }
+
+  switch ($st) {
+    'Running' {
+      $today = Get-Date -Format 'yyyy-MM-dd'
+      $last = if (Test-Path $Log) { [string](Get-Content $Log -Tail 1) } else { '' }
+      if (-not $last.StartsWith($today)) {
+        $s = Get-TsStatus
+        Write-Log "van ket noi (Running) IP $((@($s.Self.TailscaleIPs) | Where-Object { $_ -like '100.*' }) -join ',')"
+      }
+    }
+    'Stopped' {
+      Write-Log 'Tailscale dang TAT (Stopped) -> bat lai'
+      $r = Invoke-Ts (@('up') + $UpFlags + @('--timeout=45s')) 70
+      Write-Log "up khong key: ma $($r.code) $(Hide-Key (($r.out + ' ' + $r.err).Trim()))"
+      Start-Sleep -Seconds 3
+      if ((Get-TsState) -ne 'Running') { [void](Invoke-UpWithKey) }
+    }
+    'NeedsMachineAuth' { Write-Log 'may dang CHO DUYET tren trang quan tri Tailscale (NeedsMachineAuth) - script khong tu duyet duoc' }
+    default {
+      Write-Log "Tailscale bi DANG XUAT (trang thai '$st') -> tu dang nhap lai"
+      [void](Invoke-UpWithKey)
+    }
+  }
+  if ($st -ne 'Running') {
+    $s = Get-TsStatus
+    Write-Log "ket qua: $($s.BackendState) IP $((@($s.Self.TailscaleIPs) | Where-Object { $_ -like '100.*' }) -join ',')"
+  }
+} finally {
+  $mutex.ReleaseMutex()
+}
+'@
+                [System.IO.File]::WriteAllText($tsScriptPath, $tsGiuKetNoi, (New-Object System.Text.ASCIIEncoding))
+                $tsOldBoot = "$tsScriptDir\reconnect-boot.ps1"
+                if (Test-Path $tsOldBoot) { Remove-Item $tsOldBoot -Force -ErrorAction SilentlyContinue }
+                Write-Output-Box "[OK] Keep-connected script written to $tsScriptPath"
+
+                # 4. Scheduled Task (SYSTEM): luc bat may (tre 30 s) + MOI 5 PHUT, lan truoc chua xong thi bo qua.
+                #    Dang ky bang XML: lap lai vo han + khong tu dung sau N phut la on dinh nhat tren Windows 10.
                 $tsTaskName = "TailscaleAutoConnect"
                 Unregister-ScheduledTask -TaskName $tsTaskName -Confirm:$false -ErrorAction SilentlyContinue
-
-                $tsTaskAction    = New-ScheduledTaskAction -Execute "powershell.exe" `
-                    -Argument "-NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$tsScriptPath`""
-
-                # Two triggers: boot + network-connected event (ensures reconnect even if boot trigger missed)
-                $tsTriggerBoot = New-ScheduledTaskTrigger -AtStartup
-                $tsTriggerNet  = New-ScheduledTaskTrigger -AtLogOn   # fires when any user logs on (extra safety net)
-
-                $tsTaskPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-                $tsTaskSettings  = New-ScheduledTaskSettingsSet -StartWhenAvailable `
-                    -ExecutionTimeLimit (New-TimeSpan -Minutes 20) `
-                    -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 2) `
-                    -MultipleInstances IgnoreNew
-
-                Register-ScheduledTask -TaskName $tsTaskName `
-                    -Action $tsTaskAction `
-                    -Trigger @($tsTriggerBoot, $tsTriggerNet) `
-                    -Principal $tsTaskPrincipal `
-                    -Settings $tsTaskSettings `
-                    -Description "Auto-connect Tailscale VPN at boot without requiring user login" `
-                    -Force | Out-Null
+                $tsTaskXml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>NOVIVO Remote Desktop: giu Tailscale luon ket noi - chay luc bat may va moi 5 phut, bi dang xuat thi tu dang nhap lai (giu-ket-noi.ps1)</Description></RegistrationInfo>
+  <Triggers>
+    <BootTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></BootTrigger>
+    <TimeTrigger><Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>powershell.exe</Command><Arguments>-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$tsScriptPath"</Arguments></Exec></Actions>
+</Task>
+"@
+                Register-ScheduledTask -TaskName $tsTaskName -Xml $tsTaskXml -Force | Out-Null
 
                 # Run the task immediately to confirm it works
                 Start-ScheduledTask -TaskName $tsTaskName -ErrorAction SilentlyContinue
-                Write-Output-Box "[OK] Scheduled Task '$tsTaskName' created and started (boot + logon triggers)"
-                Write-Output-Box "[OK] Diagnostic log: $tsScriptDir\reconnect.log"
-                Write-Output-Box "[OK] Tailscale will auto-connect on every restart (no login required)"
+                Write-Output-Box "[OK] Scheduled Task '$tsTaskName' created and started (boot + every 5 minutes)"
+                Write-Output-Box "[OK] Diagnostic log: $tsScriptDir\giu-ket-noi.log"
+                Write-Output-Box "[OK] Tailscale auto-reconnects after restart and logs itself back in if it gets logged out"
             }
             catch {
                 Write-Output-Box "[WARNING] Auto-start config: $($_.Exception.Message)"

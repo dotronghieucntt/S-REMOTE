@@ -13,6 +13,9 @@
  *   GET /download           tải bản EXE gọn   (hỗ trợ HTTP Range)
  *   GET /download-full      tải bản Full .zip (hỗ trợ HTTP Range)
  *   POST /api/ts-key        đổi mã mở khoá lấy auth key Tailscale dùng chung (app gọi)
+ *   POST /api/ts-key/renew  máy đang giữ một key dùng chung (hiện tại hoặc từng là key dùng chung)
+ *                           đổi lấy key MỚI NHẤT — script giữ kết nối trên máy gọi khi Tailscale
+ *                           bị đăng xuất mà key lưu trên máy đã bị thay/thu hồi (26/11/2026)
  */
 
 'use strict';
@@ -413,6 +416,99 @@ async function serveTsKey(req, res) {
   return sendJSON(res, 403, { ok: false, message: 'Sai mã.' });
 }
 
+// ── Gia hạn key dùng chung cho máy đã cài (26/11/2026) ──────────────────────
+// Sự cố 21–26/11: máy cài bằng app lưu key ở %ProgramData%\Tailscale\auth.key. Key dùng chung bị thay
+// (04/11) thì key trên máy chết theo → máy bị Tailscale đăng xuất không tự vào lại được.
+// Cách vá: máy chứng minh nó ĐANG GIỮ một key từng là key dùng chung → trả key mới nhất.
+// Sổ data/ts-key-history.json chỉ lưu SHA-256 của các key đã từng nằm ở TS_SHARED_AUTHKEY, tự ghi
+// thêm mỗi khi máy chủ thấy key hiện tại chưa có trong sổ (đổi key trong .env là sổ tự nhận).
+// CỐ Ý không tự nạp các key cũ hơn 26/11: bản v1.0.15 từng lộ một key trong EXE công khai.
+// Muốn cho thêm một key cũ: thêm SHA-256 (hex) vào TS_RENEW_EXTRA_SHA256 trong .env (cách nhau dấu phẩy).
+// Sai key dùng chung đếm chung bộ khoá IP với /api/ts-key (5 lần → khoá IP/dải 15 phút).
+const TS_KEY_HISTORY_FILE = path.join(DATA_DIR, 'ts-key-history.json');
+const sha256hex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+function readKeyHistory() {
+  try {
+    const j = JSON.parse(fs.readFileSync(TS_KEY_HISTORY_FILE, 'utf8'));
+    return Array.isArray(j.sha256) ? j : { sha256: [] };
+  } catch {
+    return { sha256: [] };
+  }
+}
+
+/** Ghi SHA-256 của key dùng chung hiện tại vào sổ nếu chưa có. Trả về sổ. */
+function rememberCurrentKey(env) {
+  const hist = readKeyHistory();
+  const cur = env.TS_SHARED_AUTHKEY ? sha256hex(env.TS_SHARED_AUTHKEY) : '';
+  if (cur && !hist.sha256.includes(cur)) {
+    hist.sha256.push(cur);
+    hist.updatedAt = new Date().toISOString();
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(TS_KEY_HISTORY_FILE, JSON.stringify(hist, null, 2));
+      console.log('[remote] sổ key dùng chung: thêm key hiện tại (' + cur.slice(0, 12) + '…), tổng ' + hist.sha256.length);
+    } catch (err) {
+      console.error('[remote] không ghi được sổ key dùng chung:', err.message);
+    }
+  }
+  return hist;
+}
+setTimeout(() => { try { rememberCurrentKey(loadEnvFile(ENV_FILE)); } catch { /* lượt gọi sau ghi */ } }, 0).unref();
+
+async function serveTsRenew(req, res) {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'Allow': 'POST' });
+    return res.end();
+  }
+  const now = Date.now();
+  const ip = clientIp(req);
+  const rk = rateKey(ip);
+  const rec = unlockFails.get(rk);
+  if (rec && rec.lockedUntil > now) {
+    const minutes = Math.ceil((rec.lockedUntil - now) / 60000);
+    res.setHeader('Retry-After', String(minutes * 60));
+    return sendJSON(res, 429, { ok: false, message: 'Sai quá nhiều lần, thử lại sau ' + minutes + ' phút.', retryAfterMinutes: minutes });
+  }
+
+  let body = {};
+  try {
+    body = JSON.parse(await readBody(req, 2048)) || {};
+  } catch {
+    return sendJSON(res, 400, { ok: false, message: 'Yêu cầu không hợp lệ.' });
+  }
+  const oldKey = String(body.key || '').trim();
+  const host = String(body.host || '').replace(/[^\w.-]/g, '').slice(0, 64);
+
+  const env = loadEnvFile(ENV_FILE);
+  if (!env.TS_SHARED_AUTHKEY) return sendJSON(res, 503, { ok: false, message: 'Máy chủ chưa cấu hình key dùng chung.' });
+  const hist = rememberCurrentKey(env);
+  const extra = String(env.TS_RENEW_EXTRA_SHA256 || '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  const allowed = new Set(hist.sha256.concat(extra));
+
+  const h = oldKey.startsWith('tskey-') ? sha256hex(oldKey) : '';
+  let match = false;
+  for (const a of allowed) {
+    if (h && crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(h, 'hex'))) match = true;
+  }
+  if (match) {
+    unlockFails.delete(rk);
+    const same = h === sha256hex(env.TS_SHARED_AUTHKEY);
+    console.log('[remote] gia hạn key Tailscale: máy ' + (host || '?') + ', IP ' + ip + (same ? ' (key đang là key hiện tại)' : ' (key cũ → trả key mới)'));
+    auditUnlock('login.success', { actor: TS_KEY_ACTOR, outcome: 'ok', note: 'gia hạn key dùng chung cho máy đã cài' + (host ? ' (' + host + ')' : ''), meta: { renew: true, sameKey: same, host } });
+    return sendJSON(res, 200, { ok: true, key: env.TS_SHARED_AUTHKEY, same });
+  }
+
+  const r = rec || { count: 0, lockedUntil: 0, last: 0 };
+  r.count += 1;
+  r.last = now;
+  if (r.count >= UNLOCK_IP_MAX_FAILS) { r.lockedUntil = now + UNLOCK_IP_LOCK_MS; r.count = 0; }
+  unlockFails.set(rk, r);
+  auditUnlock('login.fail', { actor: null, outcome: 'denied', note: 'gia hạn key: key gửi lên không phải key dùng chung đã biết', meta: { renew: true, host, ipLocked: r.lockedUntil > now } });
+  console.warn('[remote] gia hạn key Tailscale: key KHÔNG hợp lệ, máy ' + (host || '?') + ', IP ' + ip);
+  return sendJSON(res, 403, { ok: false, message: 'Key không phải key dùng chung đã biết.' });
+}
+
 // ── Helper HTTP ─────────────────────────────────────────────────────────────
 function sendJSON(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -567,8 +663,19 @@ async function handleRequest(req, res) {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'remote.novivo.net'));
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
+  if (pathname === '/api/ts-key/renew') {
+    try {
+      return await serveTsRenew(req, res);
+    } catch (err) {
+      console.error('[remote] lỗi gia hạn key', err);
+      if (!res.headersSent) return sendJSON(res, 500, { ok: false, message: 'Lỗi máy chủ.' });
+      return res.end();
+    }
+  }
+
   if (pathname === '/api/ts-key') {
     try {
+      try { rememberCurrentKey(loadEnvFile(ENV_FILE)); } catch { /* không chặn mở khoá */ }
       return await serveTsKey(req, res);
     } catch (err) {
       console.error('[remote] lỗi mở khoá key', err);

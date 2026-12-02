@@ -22,7 +22,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css?v=20260904c">
+<link rel="stylesheet" href="/styles.css?v=20261126a">
 </head>
 <body>
 
@@ -67,7 +67,7 @@
     <div class="hero__copy">
       <div class="pill">
         <span class="pill__dot"></span>
-        Bản <span data-version>v1.0.15</span> · Chạy trực tiếp, cần quyền Administrator
+        Bản <span data-version>v1.0.23</span> · Mới: văng mạng riêng thì tự vào lại
       </div>
 
       <h1 class="hero__title">
@@ -246,6 +246,37 @@
            dựng lại listener, đồng thời đặt Tailscale tự kết nối ngay từ lúc máy khởi động —
            chưa cần ai đăng nhập máy vẫn vào được.</p>
       </article>
+
+      <article class="card reveal">
+        <div class="ico ico--violet">
+          <svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>
+        </div>
+        <h3>Văng mạng thì tự vào lại <span class="tag-new">Mới</span></h3>
+        <p>Một tác vụ hệ thống kiểm tra Tailscale lúc bật máy và cứ 5 phút một lần. Máy bị đăng xuất
+           (mất điện lâu, khoá máy hết hạn, bị gỡ khỏi mạng) thì tự đăng nhập lại bằng auth key đã lưu,
+           tệp key chỉ Administrators và SYSTEM đọc được. Mọi lệnh đều có hạn giờ, không còn cảnh
+           treo chờ đăng nhập bằng trình duyệt mà chẳng ai ngồi đó để bấm.</p>
+      </article>
+
+      <article class="card reveal">
+        <div class="ico ico--blue">
+          <svg viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 7.3a8 8 0 1011.4 0"/></svg>
+        </div>
+        <h3>Lên mạng ngay khi bật máy</h3>
+        <p>Dịch vụ Tailscale được đặt tự chạy cùng Windows ở chế độ thường, không phải “khởi động trễ”,
+           nên máy vừa lên tới màn hình đăng nhập là đã vào mạng riêng. Cài xong công cụ đọc lại cấu hình:
+           chính sách công ty chặn thay đổi thì báo ngay, không báo xanh giả.</p>
+      </article>
+
+      <article class="card reveal">
+        <div class="ico ico--amber">
+          <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>
+        </div>
+        <h3>Không bao giờ ngủ</h3>
+        <p>Máy ngủ là rớt khỏi mạng riêng cho tới khi có người tới tận nơi bấm. Công cụ tắt sleep và
+           hibernate trên mọi power plan, cả cắm điện lẫn chạy pin, rồi áp lại mỗi lần khởi động,
+           vì bản cập nhật lớn của Windows hay âm thầm đặt lại power plan.</p>
+      </article>
     </div>
   </div>
 </section>
@@ -310,7 +341,7 @@
         <tbody>
           <tr><td>01</td><td>Tải Tailscale</td><td>Lấy bộ cài chính thức từ máy chủ Tailscale</td></tr>
           <tr><td>02</td><td>Cài im lặng</td><td>Cài không cần bấm Next, không hiện cửa sổ</td></tr>
-          <tr><td>03</td><td>Kết nối mạng riêng</td><td><code>tailscale up</code> bằng auth key bạn dán</td></tr>
+          <tr><td>03</td><td>Kết nối mạng riêng</td><td><code>tailscale up</code> bằng auth key bạn dán, rồi đặt tác vụ giữ kết nối (lúc bật máy + 5 phút/lần)</td></tr>
           <tr><td>04</td><td>Bật Remote Desktop</td><td>Registry + tường lửa + chính sách đăng nhập từ xa</td></tr>
           <tr><td>05</td><td>Tạo tài khoản</td><td>Thêm user, đặt mật khẩu, gán nhóm Remote Desktop Users</td></tr>
           <tr><td>06</td><td>Khởi động lại dịch vụ</td><td>Đúng thứ tự phụ thuộc, có kiểm tra listener thật</td></tr>
@@ -467,7 +498,7 @@
         <div><dt>Hệ điều hành</dt><dd>Windows 10 / 11 / Server 2016+</dd></div>
         <div><dt>Kiến trúc</dt><dd>64-bit</dd></div>
         <div><dt>Quyền</dt><dd>Bắt buộc Administrator</dd></div>
-        <div><dt>Phiên bản</dt><dd data-version>v1.0.15</dd></div>
+        <div><dt>Phiên bản</dt><dd data-version>v1.0.23</dd></div>
         <div><dt>Bản EXE</dt><dd data-size-exe>20.7 MB</dd></div>
         <div><dt>Bản Full .zip</dt><dd data-size-zip>20.7 MB</dd></div>
         <div><dt>Mạng riêng</dt><dd>Tailscale (WireGuard)</dd></div>
@@ -514,6 +545,18 @@
       </details>
 
       <details class="reveal">
+        <summary>Máy đang vào được bỗng mất khỏi Tailscale (sau mất điện, sau vài tháng) thì sao?</summary>
+        <p>Từ bản v1.0.23, máy tự xử lý: tác vụ <em>TailscaleAutoConnect</em> chạy lúc bật máy và cứ 5 phút
+           một lần, thấy Tailscale bị đăng xuất thì tự đăng nhập lại bằng auth key đã lưu lúc cài. Nhật ký nằm ở
+           <code class="inline">C:\ProgramData\Tailscale\giu-ket-noi.log</code>. Máy cài bằng bản cũ hơn thì chạy
+           lại bản mới nhất trên chính máy đó là có tác vụ này.</p>
+        <p>Muốn máy <b>không bị văng ngay từ đầu</b> thì lúc tạo auth key trong trang quản trị Tailscale hãy bật
+           <em>Reusable</em> và <b>tắt <em>Ephemeral</em></b>: máy đăng ký bằng key ephemeral bị Tailscale tự xoá
+           khi tắt một thời gian, mất điện cả buổi là đủ. Sau đó vào mục <em>Machines</em>, chọn máy →
+           <em>Disable key expiry</em>, nếu không cứ 180 ngày máy lại phải đăng nhập lại.</p>
+      </details>
+
+      <details class="reveal">
         <summary>Vì sao bắt buộc quyền Administrator?</summary>
         <p>Vì công cụ phải sửa registry hệ thống, khởi động lại dịch vụ Windows, thêm luật tường lửa,
            tạo tài khoản người dùng và cài phần mềm. Không có việc nào trong đó chạy được bằng quyền
@@ -523,8 +566,10 @@
       <details class="reveal">
         <summary>Lấy auth key của Tailscale ở đâu?</summary>
         <p>Đăng nhập trang quản trị Tailscale của bạn, vào mục Settings → Keys, tạo một
-           <em>auth key</em> (dạng <code>tskey-auth-…</code>). Nên bật tùy chọn dùng nhiều lần nếu bạn
-           định cài cho nhiều máy, và đặt thời hạn hết hiệu lực cho an toàn.</p>
+           <em>auth key</em> (dạng <code>tskey-auth-…</code>). Bật <em>Reusable</em> nếu bạn định cài cho nhiều máy,
+           và <b>để <em>Ephemeral</em> tắt</b>: máy cài bằng key ephemeral bị Tailscale tự xoá khi tắt một thời gian.
+           Thời hạn của key không làm máy đã cài bị văng, nhưng nếu máy lỡ bị đăng xuất thì nó tự đăng nhập lại
+           bằng chính key này, nên key đã hết hạn thì máy không tự vào lại được nữa.</p>
       </details>
 
       <details class="reveal">
@@ -571,7 +616,7 @@
       <span class="btn__meta" data-size-zip>20.7 MB</span>
     </a>
     <div class="cta__meta">
-      Bản <span data-version>v1.0.15</span> · Windows 10/11/Server 64-bit · Cần quyền Administrator ·
+      Bản <span data-version>v1.0.23</span> · Windows 10/11/Server 64-bit · Cần quyền Administrator ·
       Cập nhật <span data-updated>—</span>
     </div>
   </div>

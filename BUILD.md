@@ -16,6 +16,8 @@ git fetch origin; git status          # repo có commit đẩy từ máy khác, 
 - Python: script tự chọn bản Python 3 có PyInstaller. Trên máy chủ là `C:\Users\HOST\AppData\Local\Programs\Python\Python311`. Thư mục `.venv` trong repo hỏng (trỏ sang `C:\Users\HIEU`), đừng dùng.
 - Cần cài sẵn: `pyinstaller customtkinter pillow packaging`. Thiếu gì thì spec báo tên module và dừng.
 
+Script giữ kết nối Tailscale: nguồn là `Tailscale-GiuKetNoi.ps1` (chỉ ASCII). `NOVIVO-Backend.ps1` nhúng **nguyên văn** tệp này trong here-string `$tsGiuKetNoi`, nên sửa tệp nguồn xong phải chép lại vào đó rồi mới build.
+
 Sửa `NOVIVO-Backend.ps1` thì chạy `powershell -ExecutionPolicy Bypass -File Tests\Run-Scenarios.ps1` trước khi build. Bộ test này chạy các hàm thật trên máy giả lập (50 ca: OS, RDP, Tailscale, dịch vụ khởi động cùng Windows, chống sleep), **không** đụng tới máy đang build. Tuyệt đối không chạy backend thật trên máy chủ.
 
 ## Script làm gì (`Build-Release.ps1`)
@@ -97,5 +99,7 @@ Self-test kiểm: import đủ module, có đủ file đi kèm, Tcl/Tk khởi t�
 | ≤ v1.0.18 | exe không có version resource | bước tạo version chạy trước bước xoá `build_tmp/` | spec tự tạo |
 | ≤ v1.0.18 | icon mờ, chỉ có cỡ 16px | lưu ICO từ ảnh 16px nên Pillow bỏ hết cỡ to hơn | spec tạo từ logo 1024px |
 | (test) | self-test báo Tcl/Tk lỗi giả | hook tự viết chạy trước hook Tk của PyInstaller | hook tự dò `init.tcl` |
+| ≤ v1.0.21 | máy bị văng khỏi Tailscale (mất điện lâu, key ephemeral, khoá máy hết hạn) không tự vào lại | `reconnect-boot.ps1` chỉ chạy lúc bật máy, `tailscale up` không key không `--timeout` nên treo chờ đăng nhập trình duyệt | v1.0.22: tác vụ `TailscaleAutoConnect` (bật máy + 5 phút/lần) chạy `giu-ket-noi.ps1`, key bị thay thì đổi qua `/api/ts-key/renew` |
+| ≤ v1.0.23 | RDP tự rớt giữa phiên mỗi ~20-30 giây (qwinsta vẫn Listen, auth OK rồi disconnect reason 0x80070079); Muse/Gemini/PoolDesk cùng site cũng treo khi tải khối lớn | IPv6 của ISP tại site hay treo khi truyền khối lớn, Windows mặc định ưu tiên IPv6 nên Tailscale DERP cũng đi qua đường hỏng đó | v1.0.24: `giu-ket-noi.ps1` thêm `Set-NetworkIpv6Fix` (chạy mỗi 5 phút cùng vòng giữ kết nối) — ưu tiên IPv4 (`netsh prefixpolicy ::ffff:0:0/96 60`) + tắt IPv6 trên card mạng thật (không đụng card Tailscale/ảo), idempotent |
 
 Test logic app từ mã nguồn (`python NOVIVO-App.py`) **không thay được** self-test: Python đầy đủ thì không lộ module bị thiếu trong exe.

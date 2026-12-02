@@ -616,3 +616,10 @@ code { font-family: var(--mono); font-size: 0.9em; color: #CBD9FF; background: #
 /* Dòng gợi ý dưới nút tải ở hero */
 .hero__hint { margin-top: 12px; font-size: 13px; color: var(--muted); max-width: 52ch; }
 .hero__hint b { color: var(--dim); font-weight: 600; }
+
+/* nhan "Moi" tren the tinh nang (26/11/2026) */
+.tag-new {
+  display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; vertical-align: 2px;
+  color: var(--ok); background: rgba(0,196,128,.12); border: 1px solid rgba(0,196,128,.30);
+}

@@ -817,6 +817,8 @@ class NovivoCTkApp(ctk.CTk):
             "",
             "[INFO] 1. Installs and connects the selected VPN (Tailscale / ZeroTier)",
             "[INFO]    and sets it to reconnect at every boot, before anyone logs in",
+            "[INFO]    Tailscale is re-checked every 5 minutes: if this machine gets",
+            "[INFO]    logged out, it logs itself back in with the saved auth key",
             "[INFO] 2. Creates or updates the Windows accounts listed on the left",
             "[INFO]    and adds every one of them to the Administrators group",
             "[INFO] 3. Enables Remote Desktop, opens the firewall on the RDP port",
